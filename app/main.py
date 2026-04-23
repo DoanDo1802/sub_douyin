@@ -36,6 +36,8 @@
 # FastAPI APP
 import uvicorn
 from fastapi import FastAPI
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 from app.api.router import router as api_router
 
 # PyWebIO APP
@@ -138,10 +140,25 @@ app = FastAPI(
 # API router
 app.include_router(api_router, prefix="/api")
 
-# PyWebIO APP
-if config['Web']['PyWebIO_Enable']:
-    webapp = asgi_app(lambda: MainView().main_view())
-    app.mount("/", webapp)
+frontend_dist = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'frontend', 'dist')
+legacy_web_enabled = config['Web']['PyWebIO_Enable']
+
+if legacy_web_enabled:
+    legacy_webapp = asgi_app(lambda: MainView().main_view())
+    app.mount("/legacy", legacy_webapp)
+
+if os.path.isdir(frontend_dist):
+    app.mount("/assets", StaticFiles(directory=os.path.join(frontend_dist, "assets")), name="frontend-assets")
+
+    @app.get("/{full_path:path}")
+    async def serve_spa(full_path: str):
+        index_file = os.path.join(frontend_dist, 'index.html')
+        if os.path.exists(index_file):
+            return FileResponse(index_file)
+        return {"message": "Frontend build not found. Build frontend/dist first."}
+else:
+    if legacy_web_enabled:
+        app.mount("/", legacy_webapp)
 
 if __name__ == '__main__':
     uvicorn.run(app, host=Host_IP, port=Host_Port)

@@ -257,6 +257,57 @@ class DouyinWebCrawler:
             response = await crawler.fetch_get_json(endpoint)
         return response
 
+    # 抖音视频搜索
+    async def fetch_video_search_result(
+        self,
+        keyword: str,
+        offset: int = 0,
+        count: int = 10,
+        sort_type: int = 0,
+        publish_time: int = 0,
+    ):
+        kwargs = await self.get_douyin_headers()
+        base_crawler = BaseCrawler(proxies=kwargs["proxies"], crawler_headers=kwargs["headers"])
+        async with base_crawler as crawler:
+            params = BaseRequestModel()
+            params_dict = params.dict()
+            params_dict.update({
+                "keyword": keyword,
+                "offset": max(0, offset),
+                "count": max(1, min(30, count)),
+                "sort_type": sort_type,
+                "publish_time": publish_time,
+                "search_channel": "aweme_video_web",
+            })
+            params_dict["msToken"] = ""
+            a_bogus = BogusManager.ab_model_2_endpoint(params_dict, kwargs["headers"]["User-Agent"])
+            endpoint = f"{DouyinAPIEndpoints.VIDEO_SEARCH}?{urlencode(params_dict)}&a_bogus={a_bogus}"
+            response = await crawler.fetch_get_json(endpoint)
+        return response
+
+    # 抖音综合搜索
+    async def fetch_general_search_result(self, keyword: str, offset: int = 0, count: int = 10):
+        kwargs = await self.get_douyin_headers()
+        base_crawler = BaseCrawler(proxies=kwargs["proxies"], crawler_headers=kwargs["headers"])
+        async with base_crawler as crawler:
+            params = BaseRequestModel()
+            params_dict = params.dict()
+            params_dict.update({
+                "keyword": keyword,
+                "offset": max(0, offset),
+                "count": max(1, min(30, count)),
+                "search_source": "normal_search",
+                "query_correct_type": 1,
+                "is_filter_search": 0,
+                "from_group_id": "",
+                "from_search_id": "",
+            })
+            params_dict["msToken"] = ""
+            a_bogus = BogusManager.ab_model_2_endpoint(params_dict, kwargs["headers"]["User-Agent"])
+            endpoint = f"{DouyinAPIEndpoints.GENERAL_SEARCH}?{urlencode(params_dict)}&a_bogus={a_bogus}"
+            response = await crawler.fetch_get_json(endpoint)
+        return response
+
     "-------------------------------------------------------utils接口列表-------------------------------------------------------"
 
     # 生成真实msToken

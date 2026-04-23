@@ -132,3 +132,4 @@ dmypy.json
 .idea
 /app/api/endpoints/download/
 /download/
+crawlers/douyin/web/cookie.txt

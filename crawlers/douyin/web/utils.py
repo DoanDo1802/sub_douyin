@@ -31,6 +31,7 @@
 # - https://github.com/Johnserf-Seed
 #
 # ==============================================================================
+from __future__ import annotations
 import asyncio
 import json
 import os

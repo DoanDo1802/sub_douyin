@@ -566,6 +566,88 @@ async def fetch_video_comments_reply(request: Request,
         raise HTTPException(status_code=status_code, detail=detail.dict())
 
 
+# 抖音热榜搜索
+@router.get("/fetch_hot_search_result", response_model=ResponseModel, summary="抖音热榜搜索/Get Douyin hot search")
+async def fetch_hot_search_result(request: Request):
+    try:
+        data = await DouyinWebCrawler.fetch_hot_search_result()
+        return ResponseModel(code=200,
+                             router=request.url.path,
+                             data=data)
+    except Exception as e:
+        status_code = 400
+        detail = ErrorResponseModel(code=status_code,
+                                    message=str(e),
+                                    router=request.url.path,
+                                    params=dict(request.query_params),
+                                    )
+        raise HTTPException(status_code=status_code, detail=detail.dict())
+
+
+# 抖音视频搜索
+@router.get("/fetch_video_search_result", response_model=ResponseModel, summary="抖音视频搜索/Search Douyin videos")
+async def fetch_video_search_result(
+        request: Request,
+        keyword: str = Query(..., description="搜索关键词/Search keyword"),
+        offset: int = Query(default=0, ge=0, description="偏移量/Offset"),
+        count: int = Query(default=10, ge=1, le=30, description="返回数量/Count"),
+        sort_type: int = Query(default=0, description="排序类型/Sort type"),
+        publish_time: int = Query(default=0, description="发布时间筛选/Publish time filter"),
+):
+    try:
+        kw = keyword.strip()
+        if not kw:
+            raise ValueError("keyword is required")
+        data = await DouyinWebCrawler.fetch_video_search_result(
+            keyword=kw,
+            offset=offset,
+            count=count,
+            sort_type=sort_type,
+            publish_time=publish_time,
+        )
+        return ResponseModel(code=200,
+                             router=request.url.path,
+                             data=data)
+    except Exception as e:
+        status_code = 400
+        detail = ErrorResponseModel(code=status_code,
+                                    message=str(e),
+                                    router=request.url.path,
+                                    params=dict(request.query_params),
+                                    )
+        raise HTTPException(status_code=status_code, detail=detail.dict())
+
+
+# 抖音综合搜索
+@router.get("/fetch_general_search_result", response_model=ResponseModel, summary="抖音综合搜索/General Douyin search")
+async def fetch_general_search_result(
+        request: Request,
+        keyword: str = Query(..., description="搜索关键词/Search keyword"),
+        offset: int = Query(default=0, ge=0, description="偏移量/Offset"),
+        count: int = Query(default=10, ge=1, le=30, description="返回数量/Count"),
+):
+    try:
+        kw = keyword.strip()
+        if not kw:
+            raise ValueError("keyword is required")
+        data = await DouyinWebCrawler.fetch_general_search_result(
+            keyword=kw,
+            offset=offset,
+            count=count,
+        )
+        return ResponseModel(code=200,
+                             router=request.url.path,
+                             data=data)
+    except Exception as e:
+        status_code = 400
+        detail = ErrorResponseModel(code=status_code,
+                                    message=str(e),
+                                    router=request.url.path,
+                                    params=dict(request.query_params),
+                                    )
+        raise HTTPException(status_code=status_code, detail=detail.dict())
+
+
 # 生成真实msToken
 @router.get("/generate_real_msToken",
             response_model=ResponseModel,

@@ -1,0 +1,22 @@
+@import "tailwindcss";
+
+:root {
+  --bg-parchment: #f5f4ed;
+  --bg-ivory: #faf9f5;
+  --text-primary: #141413;
+  --text-secondary: #5e5d59;
+  --border-cream: #f0eee6;
+  --brand: #c96442;
+}
+
+body {
+  margin: 0;
+  background: var(--bg-parchment);
+  color: var(--text-primary);
+  font-family: Inter, system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif;
+}
+
+#root {
+  min-height: 100vh;
+}
+
