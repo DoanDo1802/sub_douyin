@@ -10,6 +10,7 @@ from fastapi import APIRouter, Request, Query, HTTPException  # 导入FastAPI组
 from starlette.responses import FileResponse
 
 from app.api.models.APIResponseModel import ErrorResponseModel  # 导入响应模型
+from app.services.remotion_renderer import SubtitleRenderRequest, render_subtitled_video
 from crawlers.hybrid.hybrid_crawler import HybridCrawler  # 导入混合数据爬虫
 
 router = APIRouter()
@@ -54,22 +55,24 @@ async def merge_bilibili_video_audio(video_url: str, audio_url: str, request: Re
     """
     下载并合并 Bilibili 的视频流和音频流
     """
+    video_temp_path = None
+    audio_temp_path = None
     try:
         # 创建临时文件
         with tempfile.NamedTemporaryFile(suffix='.m4v', delete=False) as video_temp:
             video_temp_path = video_temp.name
         with tempfile.NamedTemporaryFile(suffix='.m4a', delete=False) as audio_temp:
             audio_temp_path = audio_temp.name
-        
+
         # 下载视频流
         video_success = await fetch_data_stream(video_url, request, headers=headers, file_path=video_temp_path)
         # 下载音频流
         audio_success = await fetch_data_stream(audio_url, request, headers=headers, file_path=audio_temp_path)
-        
+
         if not video_success or not audio_success:
             print("Failed to download video or audio stream")
             return False
-        
+
         # 使用 FFmpeg 合并视频和音频
         ffmpeg_cmd = [
             'ffmpeg', '-y',  # -y 覆盖输出文件
@@ -80,7 +83,7 @@ async def merge_bilibili_video_audio(video_url: str, audio_url: str, request: Re
             '-f', 'mp4',     # 确保输出格式为MP4
             output_path
         ]
-        
+
         print(f"FFmpeg command: {' '.join(ffmpeg_cmd)}")
         result = subprocess.run(ffmpeg_cmd, capture_output=True, text=True)
         print(f"FFmpeg return code: {result.returncode}")
@@ -88,25 +91,74 @@ async def merge_bilibili_video_audio(video_url: str, audio_url: str, request: Re
             print(f"FFmpeg stderr: {result.stderr}")
         if result.stdout:
             print(f"FFmpeg stdout: {result.stdout}")
-        
-        # 清理临时文件
-        try:
-            os.unlink(video_temp_path)
-            os.unlink(audio_temp_path)
-        except:
-            pass
-        
+
         return result.returncode == 0
-        
+
     except Exception as e:
-        # 清理临时文件
-        try:
-            os.unlink(video_temp_path)
-            os.unlink(audio_temp_path)
-        except:
-            pass
         print(f"Error merging video and audio: {e}")
         return False
+    finally:
+        for temp_path in (video_temp_path, audio_temp_path):
+            if temp_path:
+                try:
+                    os.unlink(temp_path)
+                except OSError:
+                    pass
+
+
+def get_download_context(data: dict, prefix: bool, with_watermark: bool) -> tuple[str, str, str, str, str]:
+    data_type = data.get('type')
+    platform = data.get('platform')
+    video_id = data.get('video_id')
+    file_prefix = config.get("API").get("Download_File_Prefix") if prefix else ''
+    download_path = os.path.join(config.get("API").get("Download_Path"), f"{platform}_{data_type}")
+    os.makedirs(download_path, exist_ok=True)
+
+    if data_type == 'video':
+        file_name = f"{file_prefix}{platform}_{video_id}.mp4" if not with_watermark else f"{file_prefix}{platform}_{video_id}_watermark.mp4"
+    elif data_type == 'image':
+        file_name = f"{file_prefix}{platform}_{video_id}_images.zip" if not with_watermark else f"{file_prefix}{platform}_{video_id}_images_watermark.zip"
+    else:
+        raise HTTPException(status_code=400, detail=f"Unsupported data type: {data_type}")
+
+    return data_type, platform, video_id, file_name, os.path.join(download_path, file_name)
+
+
+async def get_platform_headers(platform: str) -> dict:
+    if platform == 'tiktok':
+        return await HybridCrawler.TikTokWebCrawler.get_tiktok_headers()
+    if platform == 'bilibili':
+        return await HybridCrawler.BilibiliWebCrawler.get_bilibili_headers()
+    return await HybridCrawler.DouyinWebCrawler.get_douyin_headers()
+
+
+async def download_video_file(data: dict, request: Request, prefix: bool, with_watermark: bool) -> tuple[str, str, str, str]:
+    data_type, platform, _, file_name, file_path = get_download_context(data, prefix, with_watermark)
+    if data_type != 'video':
+        raise HTTPException(status_code=400, detail="Subtitled rendering only supports video posts")
+
+    if os.path.exists(file_path):
+        return file_path, file_name, platform, data_type
+
+    __headers = await get_platform_headers(platform)
+
+    if platform == 'bilibili':
+        video_data = data.get('video_data', {})
+        video_url = video_data.get('nwm_video_url_HQ') if not with_watermark else video_data.get('wm_video_url_HQ')
+        audio_url = video_data.get('audio_url')
+        if not video_url or not audio_url:
+            raise HTTPException(status_code=500, detail="Failed to get video or audio URL from Bilibili")
+
+        success = await merge_bilibili_video_audio(video_url, audio_url, request, file_path, __headers.get('headers'))
+        if not success:
+            raise HTTPException(status_code=500, detail="Failed to merge Bilibili video and audio streams")
+    else:
+        video_url = data.get('video_data').get('nwm_video_url_HQ') if not with_watermark else data.get('video_data').get('wm_video_url_HQ')
+        success = await fetch_data_stream(video_url, request, headers=__headers, file_path=file_path)
+        if not success:
+            raise HTTPException(status_code=500, detail="An error occurred while fetching data")
+
+    return file_path, file_name, platform, data_type
 
 @router.get("/download", summary="在线下载抖音|TikTok|Bilibili视频/图片/Online download Douyin|TikTok|Bilibili video/image")
 async def download_file_hybrid(request: Request,
@@ -163,72 +215,17 @@ async def download_file_hybrid(request: Request,
 
     # 开始下载文件/Start downloading files
     try:
-        data_type = data.get('type')
-        platform = data.get('platform')
-        video_id = data.get('video_id')  # 改为使用video_id
-        file_prefix = config.get("API").get("Download_File_Prefix") if prefix else ''
-        download_path = os.path.join(config.get("API").get("Download_Path"), f"{platform}_{data_type}")
-
-        # 确保目录存在/Ensure the directory exists
-        os.makedirs(download_path, exist_ok=True)
+        data_type, platform, video_id, file_name, file_path = get_download_context(data, prefix, with_watermark)
 
         # 下载视频文件/Download video file
         if data_type == 'video':
-            file_name = f"{file_prefix}{platform}_{video_id}.mp4" if not with_watermark else f"{file_prefix}{platform}_{video_id}_watermark.mp4"
-            file_path = os.path.join(download_path, file_name)
-
-            # 判断文件是否存在，存在就直接返回
-            if os.path.exists(file_path):
-                return FileResponse(path=file_path, media_type='video/mp4', filename=file_name)
-
-            # 获取对应平台的headers
-            if platform == 'tiktok':
-                __headers = await HybridCrawler.TikTokWebCrawler.get_tiktok_headers()
-            elif platform == 'bilibili':
-                __headers = await HybridCrawler.BilibiliWebCrawler.get_bilibili_headers()
-            else:  # douyin
-                __headers = await HybridCrawler.DouyinWebCrawler.get_douyin_headers()
-
-            # Bilibili 特殊处理：音视频分离
-            if platform == 'bilibili':
-                video_data = data.get('video_data', {})
-                video_url = video_data.get('nwm_video_url_HQ') if not with_watermark else video_data.get('wm_video_url_HQ')
-                audio_url = video_data.get('audio_url')
-                if not video_url or not audio_url:
-                    raise HTTPException(
-                        status_code=500,
-                        detail="Failed to get video or audio URL from Bilibili"
-                    )
-                
-                # 使用专门的函数合并音视频
-                success = await merge_bilibili_video_audio(video_url, audio_url, request, file_path, __headers.get('headers'))
-                if not success:
-                    raise HTTPException(
-                        status_code=500,
-                        detail="Failed to merge Bilibili video and audio streams"
-                    )
-            else:
-                # 其他平台的常规处理
-                url = data.get('video_data').get('nwm_video_url_HQ') if not with_watermark else data.get('video_data').get('wm_video_url_HQ')
-                success = await fetch_data_stream(url, request, headers=__headers, file_path=file_path)
-                if not success:
-                    raise HTTPException(
-                        status_code=500,
-                        detail="An error occurred while fetching data"
-                    )
-
-            # # 保存文件
-            # async with aiofiles.open(file_path, 'wb') as out_file:
-            #     await out_file.write(response.content)
-
-            # 返回文件内容
+            file_path, file_name, _, _ = await download_video_file(data, request, prefix, with_watermark)
             return FileResponse(path=file_path, filename=file_name, media_type="video/mp4")
 
         # 下载图片文件/Download image file
         elif data_type == 'image':
-            # 压缩文件属性/Compress file properties
-            zip_file_name = f"{file_prefix}{platform}_{video_id}_images.zip" if not with_watermark else f"{file_prefix}{platform}_{video_id}_images_watermark.zip"
-            zip_file_path = os.path.join(download_path, zip_file_name)
+            zip_file_name = file_name
+            zip_file_path = file_path
 
             # 判断文件是否存在，存在就直接返回、
             if os.path.exists(zip_file_path):
@@ -244,7 +241,9 @@ async def download_file_hybrid(request: Request,
                 index = int(urls.index(url))
                 content_type = response.headers.get('content-type')
                 file_format = content_type.split('/')[1]
-                file_name = f"{file_prefix}{platform}_{video_id}_{index + 1}.{file_format}" if not with_watermark else f"{file_prefix}{platform}_{video_id}_{index + 1}_watermark.{file_format}"
+                image_prefix = config.get("API").get("Download_File_Prefix") if prefix else ''
+                download_path = os.path.dirname(zip_file_path)
+                file_name = f"{image_prefix}{platform}_{video_id}_{index + 1}.{file_format}" if not with_watermark else f"{image_prefix}{platform}_{video_id}_{index + 1}_watermark.{file_format}"
                 file_path = os.path.join(download_path, file_name)
                 image_file_list.append(file_path)
 
@@ -265,3 +264,36 @@ async def download_file_hybrid(request: Request,
         print(e)
         code = 400
         return ErrorResponseModel(code=code, message=str(e), router=request.url.path, params=dict(request.query_params))
+
+
+@router.post("/download/subtitled", summary="Render downloaded video with subtitles using Remotion")
+async def download_subtitled_video(request: Request, payload: SubtitleRenderRequest):
+    if not config["API"]["Download_Switch"]:
+        code = 400
+        message = "Download endpoint is disabled in the configuration file. | 配置文件中已禁用下载端点。"
+        return ErrorResponseModel(code=code, message=message, router=request.url.path, params=payload.model_dump())
+
+    try:
+        data = await HybridCrawler.hybrid_parsing_single_video(payload.url, minimal=True)
+        video_path, _, _, _ = await download_video_file(data, request, payload.prefix, payload.with_watermark)
+
+        output_base, _ = os.path.splitext(video_path)
+        output_path = f"{output_base}_subtitled_{payload.preset}.mp4"
+        output_file_name = os.path.basename(output_path)
+
+        if os.path.exists(output_path) and not payload.forceRender:
+            return FileResponse(path=output_path, filename=output_file_name, media_type="video/mp4")
+
+        remotion_config = config.get("Remotion", {})
+        render_subtitled_video(
+            video_path=video_path,
+            output_path=output_path,
+            captions=payload.captions,
+            preset=payload.preset,
+            remotion_config=remotion_config,
+        )
+        return FileResponse(path=output_path, filename=output_file_name, media_type="video/mp4")
+    except Exception as e:
+        print(e)
+        code = 400
+        return ErrorResponseModel(code=code, message=str(e), router=request.url.path, params=payload.model_dump())

@@ -11,7 +11,10 @@ from typing import List, Tuple
 from datetime import datetime
 
 import httpx
+import yaml
 from dotenv import load_dotenv
+
+from app.services.remotion_renderer import CaptionModel, render_subtitled_video
 
 load_dotenv()
 
@@ -40,6 +43,13 @@ def _safe_name(value: str) -> str:
 
 def _subtitle_id(platform: str, aweme_id: str) -> str:
     return f"{_safe_name(platform)}_{_safe_name(aweme_id)}"
+
+
+@lru_cache(maxsize=1)
+def _config() -> dict:
+    config_path = _project_root() / "config.yaml"
+    with config_path.open("r", encoding="utf-8") as file:
+        return yaml.safe_load(file) or {}
 
 
 def subtitle_paths(platform: str, aweme_id: str) -> Tuple[str, Path, Path]:
@@ -453,55 +463,42 @@ async def export_burned_video(platform: str, aweme_id: str, video_url: str, pres
     if not segments:
         raise RuntimeError("No subtitle segments found in SRT file.")
 
-    with tempfile.TemporaryDirectory(prefix="subexport_") as tmp:
-        tmp_dir = Path(tmp)
-        source_path = tmp_dir / "source.mp4"
+    captions = [
+        CaptionModel(
+            text=seg.text,
+            startMs=int(seg.start * 1000),
+            endMs=max(int(seg.end * 1000), int(seg.start * 1000) + 1),
+            timestampMs=None,
+            confidence=None,
+        )
+        for seg in segments
+    ]
 
+    with tempfile.TemporaryDirectory(prefix="subexport_") as tmp:
+        source_path = Path(tmp) / "source.mp4"
         await _download_video(video_url, source_path)
 
-        # Detect actual video resolution
-        vid_w, vid_h = _probe_resolution(str(source_path))
+        remotion_config = _config().get("Remotion", {})
+        frontend_path = (_project_root() / remotion_config.get("Frontend_Path", "./frontend")).resolve()
+        media_dir = frontend_path / "public" / "remotion-media"
+        media_dir.mkdir(parents=True, exist_ok=True)
+        media_path = media_dir / f"{sid}_{_safe_name(preset)}_source.mp4"
+        shutil.copyfile(source_path, media_path)
 
-        # Render each subtitle segment as a transparent PNG overlay
-        overlay_paths: List[Path] = []
-        for seg in segments:
-            png_path = tmp_dir / f"sub_{seg.index:04d}.png"
-            _render_subtitle_overlay(seg.text, vid_w, vid_h, preset, png_path)
-            overlay_paths.append(png_path)
-
-        # Build FFmpeg command with overlay filters
-        # Input 0 = source video, Input 1..N = subtitle PNGs
-        cmd = [_ffmpeg_bin(), "-y", "-i", str(source_path)]
-        for png_path in overlay_paths:
-            cmd.extend(["-i", str(png_path)])
-
-        # Build filter_complex chain
-        n = len(segments)
-        filters = []
-        prev = "0:v"
-        for i, seg in enumerate(segments):
-            out = f"v{i}" if i < n - 1 else "vout"
-            enable = f"between(t\\,{seg.start:.3f}\\,{seg.end:.3f})"
-            filters.append(f"[{prev}][{i + 1}:v]overlay=0:0:enable='{enable}'[{out}]")
-            prev = out
-
-        filter_complex = ";".join(filters)
-
-        cmd.extend([
-            "-filter_complex", filter_complex,
-            "-map", "[vout]",
-            "-map", "0:a?",
-            "-c:v", "libx264",
-            "-preset", "medium",
-            "-crf", "20",
-            "-c:a", "copy",
-            "-shortest",
-            str(export_path),
-        ])
-
-        result = subprocess.run(cmd, capture_output=True, text=True)
-        if result.returncode != 0:
-            raise RuntimeError(f"ffmpeg burn-in failed: {result.stderr}")
+        try:
+            render_subtitled_video(
+                video_path=str(source_path),
+                output_path=str(export_path),
+                captions=captions,
+                preset=preset,
+                remotion_config=remotion_config,
+                video_src=f"/remotion-media/{media_path.name}",
+            )
+        finally:
+            try:
+                media_path.unlink()
+            except OSError:
+                pass
 
     return {
         "subtitle_id": sid,
@@ -561,6 +558,30 @@ def clear_exported_video(platform: str, aweme_id: str) -> None:
         _, export_path = subtitle_export_path(platform, aweme_id, key)
         if export_path.exists():
             export_path.unlink()
+        payload_path = export_path.with_suffix(".payload.json")
+        if payload_path.exists():
+            payload_path.unlink()
+
+
+def delete_subtitle_artifacts(platform: str, aweme_id: str, preset: str = None, include_subtitles: bool = True) -> dict:
+    deleted: List[str] = []
+    presets = [preset] if preset else ["classic", "bold-yellow", "cinema"]
+
+    for key in presets:
+        _, export_path = subtitle_export_path(platform, aweme_id, key)
+        for path in (export_path, export_path.with_suffix(".payload.json")):
+            if path.exists():
+                path.unlink()
+                deleted.append(path.name)
+
+    if include_subtitles:
+        _, srt_path, vtt_path = subtitle_paths(platform, aweme_id)
+        for path in (srt_path, vtt_path):
+            if path.exists():
+                path.unlink()
+                deleted.append(path.name)
+
+    return {"deleted": deleted}
 
 
 def load_segments(platform: str, aweme_id: str) -> List[dict]:

@@ -1,6 +1,7 @@
 import { useMemo, useRef, useState } from 'react'
 
 import {
+  deleteSubtitleArtifacts,
   exportSubtitleVideo,
   generateSubtitle,
   getDouyinSecUserId,
@@ -294,6 +295,29 @@ export default function App() {
     } finally {
       setLoadingHistory(false)
     }
+  }
+
+  function historySourceUrl(item: ExportHistoryItem) {
+    const matched = items.find(
+      (candidate) => candidate.platform === item.platform && candidate.awemeId === item.aweme_id,
+    )
+    return matched?.previewUrl || matched?.videoUrl || null
+  }
+
+  async function handleDeleteHistoryItem(item: ExportHistoryItem, includeSubtitles: boolean) {
+    const message = includeSubtitles
+      ? 'Delete exported video, SRT and VTT for this item?'
+      : 'Delete this exported video from history?'
+    if (!window.confirm(message)) return
+
+    await deleteSubtitleArtifacts({
+      platform: item.platform,
+      aweme_id: item.aweme_id,
+      preset: item.preset,
+      include_subtitles: includeSubtitles,
+    })
+    if (exportPreviewUrl === item.download_url) setExportPreviewUrl(null)
+    await loadExportHistory()
   }
 
   async function handleExportVideo() {
@@ -595,16 +619,66 @@ export default function App() {
                 {!exportHistory.length && (
                   <p className="text-xs text-[var(--text-secondary)]">No exported videos yet</p>
                 )}
-                {exportHistory.map((item) => (
-                  <button
-                    key={`${item.file_name}-${item.updated_at}`}
-                    onClick={() => setExportPreviewUrl(item.download_url)}
-                    className="block w-full rounded-lg border border-[var(--border-cream)] px-2 py-2 text-left text-xs"
-                  >
-                    <div className="font-semibold text-[var(--text-primary)]">{item.platform}_{item.aweme_id}</div>
-                    <div className="mt-1 text-[var(--text-secondary)]">{item.preset} · {new Date(item.updated_at).toLocaleString()}</div>
-                  </button>
-                ))}
+                {exportHistory.map((item) => {
+                  const sourceUrl = historySourceUrl(item)
+                  return (
+                    <div
+                      key={`${item.file_name}-${item.updated_at}`}
+                      className="rounded-lg border border-[var(--border-cream)] px-2 py-2 text-xs"
+                    >
+                      <button
+                        onClick={() => setExportPreviewUrl(item.download_url)}
+                        className="block w-full text-left"
+                        title="View subtitled video"
+                      >
+                        <div className="font-semibold text-[var(--text-primary)]">{item.platform}_{item.aweme_id}</div>
+                        <div className="mt-1 text-[var(--text-secondary)]">{item.preset} · {new Date(item.updated_at).toLocaleString()}</div>
+                      </button>
+                      <div className="mt-2 flex items-center gap-1">
+                        <button
+                          className="rounded-md border border-[var(--border-cream)] bg-white px-2 py-1"
+                          onClick={() => setExportPreviewUrl(item.download_url)}
+                          title="View subtitled video"
+                        >
+                          ▶
+                        </button>
+                        <button
+                          className="rounded-md border border-[var(--border-cream)] bg-white px-2 py-1 disabled:opacity-40"
+                          onClick={() => sourceUrl && setExportPreviewUrl(sourceUrl)}
+                          disabled={!sourceUrl}
+                          title="View source video"
+                        >
+                          SRC
+                        </button>
+                        <a
+                          href={subtitleFileUrl(item.platform, item.aweme_id, 'srt')}
+                          target="_blank"
+                          className="rounded-md border border-[var(--border-cream)] bg-white px-2 py-1 no-underline"
+                          rel="noreferrer"
+                          title="View SRT"
+                        >
+                          SRT
+                        </a>
+                        <a
+                          href={subtitleFileUrl(item.platform, item.aweme_id, 'vtt')}
+                          target="_blank"
+                          className="rounded-md border border-[var(--border-cream)] bg-white px-2 py-1 no-underline"
+                          rel="noreferrer"
+                          title="View VTT"
+                        >
+                          VTT
+                        </a>
+                        <button
+                          className="ml-auto rounded-md border border-red-200 bg-white px-2 py-1 text-red-600"
+                          onClick={() => handleDeleteHistoryItem(item, true)}
+                          title="Delete video and subtitle files"
+                        >
+                          🗑
+                        </button>
+                      </div>
+                    </div>
+                  )
+                })}
               </div>
             </div>
 
